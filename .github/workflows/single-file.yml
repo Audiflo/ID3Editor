@@ -5,12 +5,8 @@ on:
     branches: ["*"]
   workflow_dispatch:
 
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
-
 jobs:
-  deploy:
+  single-file:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
