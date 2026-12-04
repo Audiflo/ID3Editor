@@ -2,8 +2,6 @@
 
 A browser-based editor for viewing and updating ID3 metadata in MP3 files. Edit tags, add album artwork, and work with synced or unsynced lyrics, then download the tagged MP3.
 
-> **This is a prototype.**
-
 ## What it does
 
 Load an MP3 and edit its embedded metadata, including:
