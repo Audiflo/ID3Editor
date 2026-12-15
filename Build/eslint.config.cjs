@@ -1,4 +1,3 @@
-const reactPlugin = require("eslint-plugin-react");
 const tsPlugin = require("@typescript-eslint/eslint-plugin");
 const tsParser = require("@typescript-eslint/parser");
 
@@ -6,9 +5,6 @@ module.exports = [
   {
     files: ["**/*.js", "**/*.jsx"],
     ignores: ["node_modules/**", "dist/**", "build/**"],
-    plugins: {
-      react: reactPlugin,
-    },
     languageOptions: {
       ecmaVersion: 2021,
       sourceType: "module",
@@ -17,18 +13,7 @@ module.exports = [
       },
     },
     rules: {
-      "react/jsx-uses-react": "off",
-      "react/react-in-jsx-scope": "off",
-      "react/jsx-uses-vars": "warn",
-      "react/prop-types": "off",
-      "react/display-name": "off",
-      "react/no-unescaped-entities": "warn",
-      "react/jsx-key": "warn",
-    },
-    settings: {
-      react: {
-        version: "detect",
-      },
+      "no-unused-vars": "warn",
     },
   },
   {
@@ -36,7 +21,6 @@ module.exports = [
     ignores: ["node_modules/**", "dist/**", "build/**"],
     plugins: {
       "@typescript-eslint": tsPlugin,
-      react: reactPlugin,
     },
     languageOptions: {
       parser: tsParser,
@@ -47,23 +31,9 @@ module.exports = [
       },
     },
     rules: {
-      // TypeScript-specific rules
       "@typescript-eslint/no-unused-vars": "warn",
       "@typescript-eslint/no-explicit-any": "warn",
       "@typescript-eslint/consistent-type-definitions": ["warn", "interface"],
-      // React rules
-      "react/jsx-uses-react": "off",
-      "react/react-in-jsx-scope": "off",
-      "react/jsx-uses-vars": "warn",
-      "react/prop-types": "off",
-      "react/display-name": "off",
-      "react/no-unescaped-entities": "warn",
-      "react/jsx-key": "warn",
-    },
-    settings: {
-      react: {
-        version: "detect",
-      },
     },
   },
 ];

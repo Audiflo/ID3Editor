@@ -2,36 +2,46 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { Music, Bug } from "lucide-react";
 import { FileUploadSection } from "./Upload";
 import { BasicTagsSection } from "./BasicTags";
-import { AlbumArtSection } from "./AlbumArt";
+import { ArtworkSection } from "./Artwork";
 import { SyncedLyricsSection } from "./SyncedLyrics";
+import { AdvancedFramesSection } from "./AdvancedFrames";
 import { ProcessButton } from "./Process";
 import { AlertMessage } from "./Alert";
 import { ThemeToggle } from "./ThemeToggle";
 import { useID3Processor } from "../hooks/useID3Processor";
-import {
-  useID3Loader,
-  DEFAULT_SYLT_FRAME,
-  DEFAULT_USLT_FRAME,
-} from "../hooks/useID3Loader";
+import { useID3Loader } from "../hooks/useID3Loader";
+import { emptyMetadata, isMp3 } from "../utils/constants";
+import type {
+  ID3Chapter,
+  ID3Comment,
+  ID3Credit,
+  ID3CustomTag,
+  ID3Identifier,
+  ID3Metadata,
+  ID3Picture,
+  ID3Popularimeter,
+  ID3RawFrame,
+  ID3Tags,
+  ID3Url,
+  ID3LyricsEntry,
+} from "../types/index.d";
 
 export default function App() {
   const [file, setFile] = useState<File | null>(null);
-  const [tags, setTags] = useState<ID3Tags>({});
-  const [albumArtUrl, setAlbumArtUrl] = useState<string | null>(null);
-  const [syltFrames, setSyltFrames] = useState<SYLTFrame[]>([]);
-  const [usltFrames, setUsltFrames] = useState<USLTFrame[]>([]);
+  const [originalBytes, setOriginalBytes] = useState<Uint8Array | null>(null);
+  const [metadata, setMetadata] = useState<ID3Metadata>(emptyMetadata);
   const [showEruda, setShowEruda] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [metadataSummary, setMetadataSummary] = useState("");
-
-  const { isProcessing, processFile } = useID3Processor();
-  const { isLoading: isReadingMetadata, loadMetadata } = useID3Loader();
   const activeFileSignature = useRef("");
+
+  const { isProcessing, updateFile, downloadFile } = useID3Processor();
+  const { isLoading: isReadingMetadata, loadMetadata } = useID3Loader();
 
   const buildFileSignature = useCallback(
     (target: File) => `${target.name}:${target.lastModified}:${target.size}`,
-    []
+    [],
   );
 
   useEffect(() => {
@@ -48,22 +58,15 @@ export default function App() {
       if (!uploadedFile) {
         activeFileSignature.current = "";
         setFile(null);
-        setTags({});
-        setAlbumArtUrl(null);
-        setSyltFrames([]);
-        setUsltFrames([]);
+        setOriginalBytes(null);
+        setMetadata(emptyMetadata());
         setMetadataSummary("");
         setSuccess(null);
         setError(null);
         return;
       }
 
-      const acceptsMp3 =
-        uploadedFile.type === "audio/mpeg" ||
-        uploadedFile.type === "audio/mp3" ||
-        uploadedFile.name.toLowerCase().endsWith(".mp3");
-
-      if (!acceptsMp3) {
+      if (!isMp3(uploadedFile)) {
         setError("Please upload a valid MP3 file");
         setSuccess(null);
         return;
@@ -71,131 +74,118 @@ export default function App() {
 
       const signature = buildFileSignature(uploadedFile);
       activeFileSignature.current = signature;
-
       setFile(uploadedFile);
       setError(null);
-      setSuccess("File loaded. Reading embedded tags...");
+      setSuccess("File loaded. Reading ID3 tags...");
       setMetadataSummary("Scanning embedded metadata...");
-      setTags({});
-      setAlbumArtUrl(null);
-      setSyltFrames([]);
-      setUsltFrames([]);
+      setMetadata(emptyMetadata());
 
       try {
-        const {
-          tags: parsedTags,
-          albumArtUrl: parsedAlbumArt,
-          syltFrames: parsedSyltFrames,
-          usltFrames: parsedUsltFrames,
-        } = await loadMetadata(uploadedFile);
+        const result = await loadMetadata(uploadedFile);
+        if (activeFileSignature.current !== signature) return;
 
-        if (activeFileSignature.current !== signature) {
-          return;
-        }
+        setOriginalBytes(new Uint8Array(await uploadedFile.arrayBuffer()));
+        setMetadata({
+          tags: result.tags,
+          pictures: result.pictures,
+          comments: result.comments,
+          lyrics: result.lyrics,
+          customTags: result.customTags,
+          urls: result.urls,
+          identifiers: result.identifiers,
+          popularimeters: result.popularimeters,
+          credits: result.credits,
+          chapters: result.chapters,
+          rawFrames: result.rawFrames,
+        });
 
-        setTags(parsedTags);
-        setAlbumArtUrl(parsedAlbumArt);
-        setSyltFrames(
-          parsedSyltFrames?.length
-            ? parsedSyltFrames
-            : [{ ...DEFAULT_SYLT_FRAME }]
-        );
-        setUsltFrames(
-          parsedUsltFrames?.length
-            ? parsedUsltFrames
-            : [{ ...DEFAULT_USLT_FRAME }]
-        );
-
-        const importedFieldCount = Object.values(parsedTags).filter(
-          (value) => typeof value === "string" && value.trim().length > 0
-        ).length;
-        const importedLyricsLines =
-          parsedSyltFrames?.reduce((acc, f) => acc + f.text.length, 0) ?? 0;
-        const hasImportedData =
-          importedFieldCount > 0 ||
-          Boolean(parsedAlbumArt) ||
-          (parsedSyltFrames && importedLyricsLines > 0);
+        const fieldCount = Object.values(result.tags).filter((value) => {
+          if (typeof value === "string") return value.trim().length > 0;
+          if (Array.isArray(value)) return value.length > 0;
+          return typeof value === "boolean" && value;
+        }).length;
+        const extraCount =
+          result.pictures.length +
+          result.lyrics.length +
+          result.comments.length +
+          result.customTags.length +
+          result.urls.length +
+          result.identifiers.length +
+          result.popularimeters.length +
+          result.credits.length +
+          result.chapters.length +
+          result.rawFrames.length;
 
         setMetadataSummary(
-          importedFieldCount > 0
-            ? `Imported ${importedFieldCount} embedded tag${importedFieldCount === 1 ? "" : "s"}.`
-            : "No embedded tags found."
+          fieldCount + extraCount > 0
+            ? `Imported ${fieldCount} tag field${fieldCount === 1 ? "" : "s"} and ${extraCount} advanced frame${extraCount === 1 ? "" : "s"}.`
+            : "No embedded ID3 tags found.",
         );
-
         setSuccess(
-          hasImportedData
+          fieldCount + extraCount > 0
             ? "Existing metadata imported. Continue editing below."
-            : "File loaded. Add or update tags below."
+            : "File loaded. Add or update tags below.",
         );
       } catch (loaderErr) {
-        if (activeFileSignature.current !== signature) {
-          return;
-        }
+        if (activeFileSignature.current !== signature) return;
         console.error("Failed to parse metadata", loaderErr);
         setMetadataSummary("");
         setError(
-          "Loaded file, but could not read embedded metadata automatically."
+          "Loaded file, but could not read embedded metadata automatically.",
         );
         setSuccess(null);
       }
     },
-    [loadMetadata, buildFileSignature]
+    [buildFileSignature, loadMetadata],
   );
 
-  const handleTagChange = (field: keyof ID3Tags, value: string) => {
-    setTags((prev) => ({ ...prev, [field]: value }));
+  const handleTagChange = (
+    field: keyof ID3Tags,
+    value: string | string[] | boolean,
+  ) => {
+    setMetadata((prev) => ({ ...prev, tags: { ...prev.tags, [field]: value } }));
   };
 
   const handleProcess = async () => {
-    if (!file) return;
+    if (!file || !originalBytes) return;
     setError(null);
     setSuccess(null);
 
-    // Make sure tags.usltFrames is in sync for processor
-    setTags((prev) => ({
-      ...prev,
-      usltFrames: usltFrames,
-      syltFrames: syltFrames,
-    }));
-
-    const result = await processFile(
-      file,
-      { ...tags, usltFrames, syltFrames },
-      syltFrames,
-      albumArtUrl
-    );
-
-    if (result.success) {
+    const result = await updateFile(originalBytes, metadata, file.name);
+    if (result.success && result.bytes && result.outputName) {
+      downloadFile(result.bytes, result.outputName);
       setSuccess(result.message);
     } else {
       setError(result.message);
     }
   };
 
-  const populatedFields = Object.entries(tags).filter(([, value]) => {
-    if (typeof value === "string") {
-      return value.trim().length > 0;
-    }
-    return false;
+  const setter = <K extends keyof ID3Metadata>(key: K) => {
+    return (value: ID3Metadata[K]) =>
+      setMetadata((prev) => ({ ...prev, [key]: value }));
+  };
+
+  const populatedFields = Object.values(metadata.tags).filter((value) => {
+    if (typeof value === "string") return value.trim().length > 0;
+    if (Array.isArray(value)) return value.length > 0;
+    return typeof value === "boolean" && value;
   }).length;
 
   const sessionStats = [
     {
       label: "Tag fields set",
       value: populatedFields.toString(),
-      helper: "metadata saved this session",
+      helper: "ID3 frames to write",
     },
     {
-      label: "Synced lines",
-      value: syltFrames
-        .reduce((sum, f) => sum + (f.text.length || 0), 0)
-        .toString(),
-      helper: "timestamped lyric rows (all frames)",
+      label: "Lyrics",
+      value: metadata.lyrics.length.toString(),
+      helper: "USLT / SYLT entries",
     },
     {
       label: "Artwork",
-      value: albumArtUrl ? "Attached" : "Not added",
-      helper: albumArtUrl ? "Cover ready to embed" : "Add PNG / JPG / WebP",
+      value: metadata.pictures.length.toString(),
+      helper: "embedded APIC frames",
     },
   ];
 
@@ -211,7 +201,6 @@ export default function App() {
       />
 
       <main className="relative mx-auto flex max-w-5xl flex-col gap-6">
-        {/* Hero */}
         <section className="glass-panel p-6 sm:p-8 space-y-6">
           <div className="flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
             <div className="space-y-4 lg:max-w-2xl">
@@ -221,22 +210,18 @@ export default function App() {
                 </div>
                 <div>
                   <h1 className="text-3xl font-semibold hero-title">
-                    <span className="gradient-text inline-block">
-                      ID3Editor
-                    </span>
+                    <span className="gradient-text inline-block">ID3Editor</span>
                   </h1>
                   <p className="text-sm text-muted-foreground">
-                    Tag MP3s, embed art, and sync lyrics without leaving your
-                    browser.
+                    Full ID3v2 metadata editing for MP3 files: frames, lyrics, art,
+                    identifiers, and chapters.
                   </p>
                 </div>
               </div>
             </div>
             <div className="flex w-full flex-col gap-4 lg:max-w-xs">
               <div className="rounded-2xl border border-primary/25 bg-primary/5 p-4 text-right shadow-inner shadow-primary/10">
-                <p className="micro-label justify-end text-primary/80">
-                  Current file
-                </p>
+                <p className="micro-label justify-end text-primary/80">Current file</p>
                 <p
                   className={`text-2xl font-semibold ${file ? "text-primary" : "text-muted-foreground"}`}
                 >
@@ -244,7 +229,7 @@ export default function App() {
                 </p>
                 <p className="text-xs text-muted-foreground">
                   {file
-                    ? "Ready for metadata tweaks."
+                    ? "Ready for ID3 frame tweaks."
                     : "Load an MP3 to unlock controls."}
                 </p>
               </div>
@@ -299,26 +284,35 @@ export default function App() {
           </div>
         </section>
 
-        {/* Basic Tags */}
-        <BasicTagsSection tags={tags} onTagChange={handleTagChange} />
-
-        {/* Album Art */}
-        <AlbumArtSection
-          albumArtUrl={albumArtUrl}
-          onAlbumArtChange={setAlbumArtUrl}
+        <BasicTagsSection tags={metadata.tags} onTagChange={handleTagChange} />
+        <ArtworkSection
+          pictures={metadata.pictures as ID3Picture[]}
+          onPicturesChange={setter<"pictures">("pictures") as (value: ID3Picture[]) => void}
         />
-
-        {/* Synced Lyrics */}
         <SyncedLyricsSection
-          syltFrames={syltFrames}
-          onSyltFramesChange={setSyltFrames}
-          usltFrames={usltFrames}
-          onUsltFramesChange={setUsltFrames}
+          lyrics={metadata.lyrics as ID3LyricsEntry[]}
+          onLyricsChange={setter<"lyrics">("lyrics") as (value: ID3LyricsEntry[]) => void}
         />
-
-        {/* Process Button */}
+        <AdvancedFramesSection
+          comments={metadata.comments as ID3Comment[]}
+          onCommentsChange={setter<"comments">("comments") as (value: ID3Comment[]) => void}
+          customTags={metadata.customTags as ID3CustomTag[]}
+          onCustomTagsChange={setter<"customTags">("customTags") as (value: ID3CustomTag[]) => void}
+          urls={metadata.urls as ID3Url[]}
+          onUrlsChange={setter<"urls">("urls") as (value: ID3Url[]) => void}
+          identifiers={metadata.identifiers as ID3Identifier[]}
+          onIdentifiersChange={setter<"identifiers">("identifiers") as (value: ID3Identifier[]) => void}
+          popularimeters={metadata.popularimeters as ID3Popularimeter[]}
+          onPopularimetersChange={setter<"popularimeters">("popularimeters") as (value: ID3Popularimeter[]) => void}
+          credits={metadata.credits as ID3Credit[]}
+          onCreditsChange={setter<"credits">("credits") as (value: ID3Credit[]) => void}
+          chapters={metadata.chapters as ID3Chapter[]}
+          onChaptersChange={setter<"chapters">("chapters") as (value: ID3Chapter[]) => void}
+          rawFrames={metadata.rawFrames as ID3RawFrame[]}
+          onRawFramesChange={setter<"rawFrames">("rawFrames") as (value: ID3RawFrame[]) => void}
+        />
         <ProcessButton
-          disabled={!file || isProcessing}
+          disabled={!file || !originalBytes || isProcessing}
           isProcessing={isProcessing}
           fileName={file?.name}
           onProcess={handleProcess}

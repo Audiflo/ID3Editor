@@ -1,5 +1,5 @@
 {
-  "name": "vanilla-react-id3-editor",
+  "name": "@audiflo/id3-editor",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,10 +12,9 @@
   },
   "dependencies": {
     "@vite-pwa/assets-generator": "^2.0.0",
-    "browser-id3-writer": "^6.4.0",
     "eruda": "^3.4.3",
     "lucide-react": "^1.61.0",
-    "music-metadata": "^12.3.3",
+    "music-metadata": "^13.5.1",
     "prettier": "^3.9.9",
     "react": "^19.0.0",
     "react-dom": "^19.3.1",

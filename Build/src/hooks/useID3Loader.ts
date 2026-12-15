@@ -1,556 +1,542 @@
 import { useCallback, useState } from "react";
-import type { IAudioMetadata, IPicture } from "music-metadata";
+import type {
+  IAudioMetadata,
+  ILyricsTag,
+  INativeTags,
+  IPicture,
+} from "music-metadata";
+import type {
+  ID3Chapter,
+  ID3Comment,
+  ID3Credit,
+  ID3CustomTag,
+  ID3Identifier,
+  ID3LoadResult,
+  ID3LyricLine,
+  ID3LyricsEntry,
+  ID3Metadata,
+  ID3Picture,
+  ID3Popularimeter,
+  ID3RawFrame,
+  ID3Tags,
+  ID3Url,
+} from "../types/index.d";
+import {
+  collectStrings,
+  firstString,
+  isMp3,
+  MANAGED_NATIVE_IDS,
+  PICTURE_TYPE_OPTIONS,
+} from "../utils/constants";
 
-type NativeTag = {
+interface NativeTag {
   rawId: string;
   id: string;
   descriptor?: string;
   value: unknown;
-};
-
-type NativeTagEntry = {
-  id?: string;
-  value: unknown;
-};
-
-type NativeTagDict = Record<string, NativeTagEntry[]>;
-
-type LoadMetadataResult = {
-  tags: ID3Tags;
-  albumArtUrl: string | null;
-  syltFrames: SYLTFrame[];
-  usltFrames: USLTFrame[];
-};
-
-export const DEFAULT_SYLT_FRAME: SYLTFrame = {
-  type: 1,
-  text: [],
-  timestampFormat: 2,
-  language: "eng",
-  description: "Lyrics",
-};
-
-export const DEFAULT_USLT_FRAME: USLTFrame = {
-  language: "eng",
-  description: "",
-  lyrics: "",
-};
+}
 
 export function useID3Loader() {
   const [isLoading, setIsLoading] = useState(false);
 
   const loadMetadata = useCallback(
-    async (file: File): Promise<LoadMetadataResult> => {
+    async (file: File): Promise<ID3LoadResult> => {
       setIsLoading(true);
       try {
         const { parseBlob } = await import("music-metadata");
-        const metadata = await parseBlob(file);
+        const metadata = await parseBlob(file, { duration: true });
         return normalizeMetadata(metadata);
       } finally {
         setIsLoading(false);
       }
     },
-    []
+    [],
   );
 
-  return { isLoading, loadMetadata };
+  return { isLoading, loadMetadata, isMp3 };
 }
 
-type AssignOptions = {
-  joiner?: string;
-};
-
-function normalizeMetadata(metadata: IAudioMetadata): LoadMetadataResult {
-  const tags: ID3Tags = {};
+function normalizeMetadata(metadata: IAudioMetadata): ID3LoadResult {
   const common = metadata.common ?? ({} as IAudioMetadata["common"]);
-  const nativeTags = flattenNative(
-    metadata.native as NativeTagDict | undefined
+  const native = flattenNative(metadata.native);
+  const tags: ID3Tags = {};
+
+  const set = (key: keyof ID3Tags, value: unknown) => {
+    const text = firstString(value);
+    if (text !== undefined) (tags as Record<string, unknown>)[key] = text;
+  };
+  const setBool = (key: keyof ID3Tags, value: unknown) => {
+    if (typeof value === "boolean") (tags as Record<string, unknown>)[key] = value;
+  };
+  const setList = (key: keyof ID3Tags, value: unknown) => {
+    const values = collectStrings(value);
+    if (values.length) (tags as Record<string, unknown>)[key] = values;
+  };
+
+  const nativeText = (id: string, descriptor?: string) =>
+    getNativeText(native, id, descriptor);
+  const pickList = (...ids: string[]) => {
+    const values = ids.flatMap((id) => getNativeValues(native, id));
+    return [...new Set(values)];
+  };
+
+  set("title", common.title ?? nativeText("TIT2"));
+  set("subtitle", common.subtitles?.[0] ?? nativeText("TIT3"));
+  set("artist", common.artist ?? common.artists?.[0]);
+  setList("artists", common.artists ?? nativeText("TPE1"));
+  set("album", common.album ?? nativeText("TALB"));
+  set("albumArtist", common.albumArtist ?? common.albumArtists?.[0]);
+  setList("albumArtists", common.albumArtists ?? nativeText("TPE2"));
+  set("trackNumber", common.trackNumber ?? splitPair(nativeText("TRCK"))[0]);
+  set("trackTotal", common.trackTotal ?? splitPair(nativeText("TRCK"))[1]);
+  set("discNumber", common.discNumber ?? splitPair(nativeText("TPOS"))[0]);
+  set("discTotal", common.discTotal ?? splitPair(nativeText("TPOS"))[1]);
+  set("year", common.year ?? nativeText("TYER") ?? nativeText("TDRC"));
+  set("releaseDate", common.releaseDate ?? common.date ?? nativeText("TDRL"));
+  set(
+    "originalReleaseDate",
+    common.originalDate ?? common.originalYear ?? nativeText("TDOR") ?? nativeText("TORY"),
+  );
+  set("recordingDate", common.recordingDate ?? nativeText("TDRC"));
+  set("genre", common.genres?.[0]);
+  setList("genres", common.genres ?? pickList("TCON"));
+  set("composer", common.composers?.[0]);
+  setList("composers", common.composers ?? pickList("TCOM"));
+  set("lyricist", common.lyricists?.[0]);
+  setList("lyricists", common.lyricists ?? pickList("TEXT", "TOLY"));
+  set("conductor", common.conductors?.[0] ?? nativeText("TPE3"));
+  set("remixer", common.remixers?.[0] ?? nativeText("TPE4"));
+  set("arranger", common.arrangers?.[0] ?? nativeText("TXXX", "Arranger"));
+  set("engineer", common.engineers?.[0] ?? nativeText("TXXX", "Engineer"));
+  set("producer", common.producers?.[0] ?? nativeText("TXXX", "Producer"));
+  set("mixer", common.mixers?.[0] ?? nativeText("TXXX", "Mixed By"));
+  set("djMixer", common.djMixers?.[0] ?? nativeText("TXXX", "DJ-Mixer"));
+  set("publisher", common.labels?.[0] ?? common.publishers?.[0] ?? nativeText("TPUB"));
+  set("copyright", common.copyright ?? nativeText("TCOP"));
+  set("bpm", common.bpm ?? nativeText("TBPM"));
+  set("initialKey", common.key ?? nativeText("TKEY"));
+  set("mood", common.mood ?? nativeText("TMOO") ?? nativeText("TXXX", "Mood"));
+  set("language", common.language ?? nativeText("TLAN"));
+  set("grouping", common.grouping ?? nativeText("TIT1") ?? nativeText("GRP1"));
+  set("work", common.work ?? nativeText("TPRO") ?? nativeText("MVNM"));
+  set("movement", common.movement ?? nativeText("MVNM"));
+  set("movementNumber", common.movementNumber ?? nativeText("MVIN"));
+  set("movementTotal", common.movementTotal ?? nativeText("TXXX", "Movement Total"));
+  set("isrc", common.isrcs?.[0] ?? nativeText("TSRC"));
+  set("barcode", common.barcode ?? nativeText("TXXX", "BARCODE"));
+  set("catalogNumber", common.catalogNumber?.[0] ?? nativeText("TXXX", "CATALOGNUMBER"));
+  set("encoder", common.encodedBy ?? nativeText("TENC"));
+  set("encodedBy", common.encodedBy ?? nativeText("TXXX", "Encoded By"));
+  set("encoderSettings", common.encoderSettings ?? nativeText("TSSE"));
+  set("comment", common.comments?.find((comment) => !comment.descriptor)?.text ?? common.comments?.[0]?.text);
+  set("website", common.website ?? getNativeUrl(native));
+  set("originalAlbum", common.originalAlbum ?? nativeText("TOAL"));
+  set("originalArtist", common.originalArtist ?? nativeText("TOPE"));
+  set("titleSort", common.titleSort ?? nativeText("TSOT"));
+  set("artistSort", common.artistSort ?? nativeText("TSOP"));
+  set("albumSort", common.albumSort ?? nativeText("TSOA"));
+  set("albumArtistSort", common.albumArtistSort ?? nativeText("TSO2"));
+  setBool("compilation", common.compilation ?? nativeText("TCMP") === "1");
+  set("playCount", getNativeNumber(native, "PCNT"));
+  set(
+    "rating",
+    common.rating?.[0]?.rating ?? getNativePopularimeter(native)?.rating,
+  );
+  set("replayGainTrackGain", nativeText("TXXX", "REPLAYGAIN_TRACK_GAIN"));
+  set("replayGainTrackPeak", nativeText("TXXX", "REPLAYGAIN_TRACK_PEAK"));
+  set("replayGainAlbumGain", nativeText("TXXX", "REPLAYGAIN_ALBUM_GAIN"));
+  set("replayGainAlbumPeak", nativeText("TXXX", "REPLAYGAIN_ALBUM_PEAK"));
+  set("replayGainTrackRange", nativeText("TXXX", "REPLAYGAIN_TRACK_RANGE"));
+  set("replayGainAlbumRange", nativeText("TXXX", "REPLAYGAIN_ALBUM_RANGE"));
+  set(
+    "replayGainReferenceLoudness",
+    common.replayGainReferenceLoudness ?? nativeText("TXXX", "REPLAYGAIN_REFERENCE_LOUDNESS"),
   );
 
-  const assign = (
-    key: keyof ID3Tags,
-    value: unknown,
-    options?: AssignOptions
-  ) => {
-    // Only call assign for primitive scalar fields (not for syltFrames/usltFrames)
-    if (key === "syltFrames" || key === "usltFrames") return;
-    const normalized = extractTextValue(value, options?.joiner ?? ", ");
-    if (normalized) {
-      tags[key] = normalized;
+  const pictures: ID3Picture[] = (common.picture ?? []).map(mapPicture);
+  const comments: ID3Comment[] = (common.comments ?? []).map(mapComment);
+  const lyrics = extractLyrics(common.lyrics, native);
+  const customTags: ID3CustomTag[] = (common.customTags ?? []).map((tag) => ({
+    description: tag.name,
+    value: tag.value,
+  }));
+  if (!customTags.length) {
+    for (const tag of native) {
+      if (tag.id === "TXXX") {
+        customTags.push({
+          description: tag.descriptor ?? "",
+          value: firstString(tag.value) ?? "",
+        });
+      }
     }
-  };
-
-  // helpers to access non-standard common properties safely:
-  const getCommonProp = (key: string): unknown =>
-    (common as unknown as Record<string, unknown>)[key];
-  const getCommonString = (key: string): string | undefined => {
-    const v = getCommonProp(key);
-    return typeof v === "string" ? v : undefined;
-  };
-  const getCommonStringOrArray = (
-    key: string
-  ): string | string[] | undefined => {
-    const v = getCommonProp(key);
-    return typeof v === "string" || Array.isArray(v)
-      ? (v as string | string[])
-      : undefined;
-  };
-
-  assign("title", common.title);
-  assign("artist", common.artist);
-  assign("album", common.album);
-  assign("albumArtist", getCommonString("albumartist"));
-  assign("genre", common.genre);
-  assign("year", common.year);
-  assign("track", common.track?.no);
-  assign("trackTotal", common.track?.of);
-  assign("disc", common.disk?.no);
-  assign("discTotal", common.disk?.of);
-  assign("bpm", common.bpm);
-  assign("initialKey", common.key);
-  assign("composer", common.composer);
-  assign("lyricist", common.lyricist ?? getCommonStringOrArray("writer"));
-  assign("publisher", getCommonStringOrArray("label"));
-  assign("mood", getCommonStringOrArray("mood"));
-  assign("isrc", getCommonStringOrArray("isrc"));
-  assign("grouping", getCommonString("grouping"));
-  assign("encoder", getCommonString("encoder") ?? getCommonString("encodedby"));
-  assign("website", getCommonStringOrArray("website"));
-
-  if (common.comment) {
-    assign("comment", common.comment, { joiner: "\n" });
   }
 
-  assign("publisher", getNativeText(nativeTags, "TPUB") ?? tags.publisher);
-  assign("copyright", getNativeText(nativeTags, "TCOP"));
-  assign("composer", getNativeText(nativeTags, "TCOM") ?? tags.composer);
-  assign("lyricist", getNativeText(nativeTags, "TEXT") ?? tags.lyricist);
-  assign("initialKey", getNativeText(nativeTags, "TKEY") ?? tags.initialKey);
-  assign(
-    "mood",
-    getNativeText(nativeTags, "TMOO") ??
-      getNativeText(nativeTags, "TXXX", "Mood")
-  );
-  assign("grouping", getNativeText(nativeTags, "TIT1") ?? tags.grouping);
-  assign(
-    "encoder",
-    getNativeText(nativeTags, "TENC") ??
-      getNativeText(nativeTags, "TSSE") ??
-      getNativeText(nativeTags, "TXXX", "Encoded By")
-  );
-  const nativeWebsite =
-    getNativeUrl(nativeTags) ?? getNativeText(nativeTags, "TXXX", "Website");
-  assign("website", nativeWebsite);
+  const urls: ID3Url[] = (common.urls ?? []).map(mapUrl);
+  if (!urls.length) {
+    for (const tag of native) {
+      if (tag.id === "WXXX") {
+        urls.push({
+          description: tag.descriptor,
+          url: firstString(tag.value) ?? "",
+        });
+      }
+    }
+  }
 
-  const albumArtUrl = extractPicture(common.picture?.[0] ?? null);
-  const syltFrames = extractAllSylt(common, nativeTags);
-  const usltFrames = extractAllUslt(nativeTags);
-
-  tags.syltFrames = syltFrames;
-  tags.usltFrames = usltFrames;
-
-  return { tags, albumArtUrl, syltFrames, usltFrames };
-}
-
-function extractAllSylt(
-  common: IAudioMetadata["common"] | undefined,
-  nativeTags: NativeTag[]
-): SYLTFrame[] {
-  // 1. from native tags: all 'SYLT'
-  const result: SYLTFrame[] = [];
-  for (const tag of nativeTags) {
-    if (tag.id === "SYLT" && tag.value && typeof tag.value === "object") {
-      const value = tag.value as Record<string, unknown>;
-      const collected: [string, number][] = [];
-      const addEntry = (textValue: unknown, timeValue: unknown) => {
-        const text =
-          typeof textValue === "string"
-            ? textValue
-            : extractTextValue(textValue);
-        if (!text || text.trim().length === 0) return;
-        const timestamp =
-          typeof timeValue === "number" ? timeValue : Number(timeValue ?? 0);
-        collected.push([text, Number.isFinite(timestamp) ? timestamp : 0]);
+  const identifiers: ID3Identifier[] = native
+    .filter((tag) => tag.id === "UFID")
+    .map((tag) => {
+      const value = tag.value as { owner_identifier?: string; identifier?: unknown };
+      return {
+        owner: value?.owner_identifier ?? tag.descriptor ?? "",
+        identifier: decodeIdentifier(value?.identifier ?? tag.value),
       };
-      const maybeTextArray = value.text;
-      if (Array.isArray(maybeTextArray)) {
-        for (const entry of maybeTextArray) {
-          if (Array.isArray(entry)) addEntry(entry[0], entry[1]);
-          else if (entry && typeof entry === "object") {
-            const record = entry as Record<string, unknown>;
-            addEntry(
-              record.text ?? record.content,
-              record.timeStamp ?? record.timestamp ?? record.time
-            );
-          } else if (typeof entry === "string") addEntry(entry, 0);
-        }
+    });
+
+  const popularimeters: ID3Popularimeter[] = native
+    .filter((tag) => tag.id === "POPM")
+    .map((tag) => {
+      const value = tag.value as {
+        email?: string;
+        rating?: number;
+        counter?: number;
+      };
+      return {
+        email: value?.email ?? "",
+        rating: typeof value?.rating === "number" ? value.rating : 0,
+        counter: String(value?.counter ?? 0),
+      };
+    });
+
+  const credits: ID3Credit[] = [];
+  for (const id of ["TMCL", "TIPL", "IPLS"]) {
+    for (const tag of native.filter((entry) => entry.id === id)) {
+      for (const [role, people] of Object.entries(
+        (tag.value ?? {}) as Record<string, string[]>,
+      )) {
+        credits.push({ role, people: collectStrings(people) });
       }
-      const maybeEvents = value.events;
-      if (Array.isArray(maybeEvents)) {
-        for (const event of maybeEvents) {
-          if (event && typeof event === "object") {
-            const record = event as Record<string, unknown>;
-            addEntry(
-              record.text ?? record.content,
-              record.timeStamp ?? record.timestamp ?? record.time
-            );
+    }
+  }
+
+  const chapters: ID3Chapter[] = (common.chapters ?? []).map((chapter, index) => ({
+    elementId: chapter.id ?? `ch${index + 1}`,
+    start: chapter.start,
+    end: chapter.end,
+    title: chapter.title,
+    url: chapter.url?.url,
+  }));
+
+  const rawFrames: ID3RawFrame[] = [];
+  for (const tag of native) {
+    if (MANAGED_NATIVE_IDS.has(tag.id)) continue;
+    if (tag.id === "TXXX" || tag.id === "WXXX") continue;
+    const value = firstString(tag.value);
+    if (value) rawFrames.push({ id: tag.rawId, value });
+  }
+
+  const result: ID3Metadata = {
+    tags,
+    pictures,
+    comments,
+    lyrics,
+    customTags,
+    urls,
+    identifiers,
+    popularimeters,
+    credits,
+    chapters,
+    rawFrames,
+  };
+
+  return {
+    ...result,
+    info: {
+      container: metadata.format.container ?? "MP3",
+      codec: metadata.format.codec,
+      sampleRate: metadata.format.sampleRate,
+      numberOfChannels: metadata.format.numberOfChannels,
+      bitrate: metadata.format.bitrate,
+      duration: metadata.format.duration,
+      tagCount: native.length,
+    },
+  };
+}
+
+function mapPicture(picture: IPicture): ID3Picture {
+  const typeIndex =
+    PICTURE_TYPE_OPTIONS.find((option) => option.label === picture.type)?.value ?? 3;
+  return {
+    data: new Uint8Array(picture.data),
+    format: picture.format || "image/jpeg",
+    description: picture.description ?? "",
+    type: (typeIndex >= 0 ? typeIndex : 3) as ID3Picture["type"],
+    name: picture.name,
+  };
+}
+
+function mapComment(comment: { language?: string; descriptor?: string; text?: string }): ID3Comment {
+  return {
+    language: comment.language ?? "eng",
+    description: comment.descriptor ?? "",
+    text: comment.text ?? "",
+  };
+}
+
+function mapUrl(url: { type: string; url: string; description?: string }): ID3Url {
+  const types = new Set([
+    "commercial",
+    "audioFile",
+    "audioSource",
+    "radioStation",
+    "payment",
+    "publisher",
+    "user",
+  ]);
+  return {
+    type: (types.has(url.type) ? url.type : "user") as ID3Url["type"],
+    description: url.description ?? url.type,
+    url: url.url,
+  };
+}
+
+function extractLyrics(
+  lyrics: ILyricsTag[] | undefined,
+  native: NativeTag[],
+): ID3LyricsEntry[] {
+  const result: ID3LyricsEntry[] = [];
+  for (const lyric of lyrics ?? []) {
+    const syncText = lyric.syncText
+      ?.filter((line) => line.text)
+      .map((line) => ({
+        text: line.text,
+        timestamp: line.timestamp ?? 0,
+      }));
+    result.push({
+      language: lyric.language ?? "eng",
+      description: lyric.descriptor ?? "Lyrics",
+      text: lyric.text ?? "",
+      type: typeof lyric.contentType === "number" ? lyric.contentType : 1,
+      timeStampFormat:
+        typeof lyric.timeStampFormat === "number"
+          ? lyric.timeStampFormat
+          : syncText?.length
+            ? 2
+            : undefined,
+      syncText: syncText?.length ? syncText : undefined,
+    });
+  }
+
+  if (!result.length) {
+    for (const tag of native.filter((entry) => entry.id === "USLT")) {
+      const value = tag.value as {
+        language?: string;
+        descriptor?: string;
+        description?: string;
+        text?: string;
+        lyrics?: string;
+      };
+      result.push({
+        language: value?.language ?? "eng",
+        description: value?.descriptor ?? value?.description ?? "",
+        text: value?.text ?? value?.lyrics ?? "",
+        type: 1,
+      });
+    }
+    for (const tag of native.filter((entry) => entry.id === "SYLT")) {
+      const value = tag.value as {
+        language?: string;
+        descriptor?: string;
+        description?: string;
+        shortText?: string;
+        text?: unknown;
+        events?: unknown;
+        syncText?: unknown;
+        contentType?: number;
+        type?: number;
+        timeStampFormat?: number;
+      };
+      const syncText: ID3LyricLine[] = [];
+      const add = (item: unknown) => {
+        if (Array.isArray(item)) {
+          const text = firstString(item[0]);
+          const timestamp = Number(item[1] ?? 0);
+          if (text) {
+            syncText.push({
+              text,
+              timestamp: Number.isFinite(timestamp) ? Math.max(0, timestamp) : 0,
+            });
           }
+          return;
         }
-      }
-      if (!collected.length) continue;
+        if (!item || typeof item !== "object") return;
+        const record = item as Record<string, unknown>;
+        const text = firstString(record.text ?? record.content);
+        const timestamp = Number(
+          record.timeStamp ?? record.timestamp ?? record.time ?? 0,
+        );
+        if (text) {
+          syncText.push({
+            text,
+            timestamp: Number.isFinite(timestamp) ? Math.max(0, timestamp) : 0,
+          });
+        }
+      };
+      const rows = value?.syncText ?? value?.text ?? value?.events;
+      if (Array.isArray(rows)) rows.forEach(add);
+      if (!syncText.length) continue;
       result.push({
-        type:
-          typeof value.type === "number"
-            ? (value.type as number)
-            : DEFAULT_SYLT_FRAME.type,
-        text: collected,
-        timestampFormat:
-          typeof value.timeStampFormat === "number"
-            ? (value.timeStampFormat as number)
-            : DEFAULT_SYLT_FRAME.timestampFormat,
-        language:
-          typeof value.language === "string" && value.language.trim().length > 0
-            ? (value.language as string)
-            : DEFAULT_SYLT_FRAME.language,
+        language: value?.language ?? "eng",
         description:
-          typeof value.description === "string" &&
-          value.description.trim().length > 0
-            ? (value.description as string)
-            : typeof value.shortText === "string" &&
-                value.shortText.trim().length > 0
-              ? (value.shortText as string)
-              : DEFAULT_SYLT_FRAME.description,
+          value?.descriptor ?? value?.description ?? value?.shortText ?? "Lyrics",
+        text: syncText.map((line) => line.text).join("\n"),
+        type: value?.contentType ?? value?.type ?? 1,
+        timeStampFormat: value?.timeStampFormat ?? 2,
+        syncText,
       });
     }
   }
+  return mergeLyricsFrames(result);
+}
 
-  // 2. Also derive SYLT from common lyrics block if present
-  if (common && Array.isArray(common.lyrics)) {
-    for (const lyricTag of common.lyrics) {
-      if (!lyricTag || !Array.isArray((lyricTag as any).syncText)) continue;
-      const events: [string, number][] = [];
-      for (const entry of (lyricTag as any).syncText) {
-        if (!entry) continue;
-        const textValue = extractTextValue(entry.text);
-        if (!textValue) continue;
-        const timestamp =
-          typeof entry.timestamp === "number"
-            ? entry.timestamp
-            : Number(entry.timestamp ?? 0);
-        const sanitizedTimestamp = Number.isFinite(timestamp)
-          ? Math.max(0, Math.round(timestamp))
-          : 0;
-        events.push([textValue, sanitizedTimestamp]);
-      }
-      if (!events.length) continue;
-      result.push({
-        type: DEFAULT_SYLT_FRAME.type,
-        text: events,
-        timestampFormat:
-          typeof (lyricTag as any).timeStampFormat === "number"
-            ? (lyricTag as any).timeStampFormat
-            : DEFAULT_SYLT_FRAME.timestampFormat,
-        language:
-          typeof (lyricTag as any).language === "string" &&
-          (lyricTag as any).language.trim().length > 0
-            ? (lyricTag as any).language
-            : DEFAULT_SYLT_FRAME.language,
-        description:
-          extractTextValue(
-            (lyricTag as any).descriptor ?? (lyricTag as any).text
-          ) ?? DEFAULT_SYLT_FRAME.description,
-      });
+function mergeLyricsFrames(entries: ID3LyricsEntry[]): ID3LyricsEntry[] {
+  const paired = new Map<number, number>();
+  const synchronized = (entry: ID3LyricsEntry) =>
+    Boolean(entry.syncText?.length) ||
+    entry.timeStampFormat === 1 ||
+    entry.timeStampFormat === 2;
+  const sameFrameKey = (left: ID3LyricsEntry, right: ID3LyricsEntry) =>
+    left.language.trim().toLowerCase() === right.language.trim().toLowerCase() &&
+    left.description.trim().toLowerCase() ===
+      right.description.trim().toLowerCase();
+
+  entries.forEach((entry, index) => {
+    if (!synchronized(entry) || paired.has(index)) return;
+    const unsynchronizedIndex = entries.findIndex(
+      (candidate, candidateIndex) =>
+        !synchronized(candidate) &&
+        !paired.has(candidateIndex) &&
+        sameFrameKey(entry, candidate),
+    );
+    if (unsynchronizedIndex >= 0) {
+      paired.set(index, unsynchronizedIndex);
+      paired.set(unsynchronizedIndex, index);
     }
-  }
+  });
+
+  const result: ID3LyricsEntry[] = [];
+  const seen = new Set<string>();
+  entries.forEach((entry, index) => {
+    const pairIndex = paired.get(index);
+    let merged = entry;
+    if (pairIndex !== undefined) {
+      if (pairIndex < index) return;
+      const unsynchronized = synchronized(entry) ? entries[pairIndex] : entry;
+      const timed = synchronized(entry) ? entry : entries[pairIndex];
+      merged = {
+        ...unsynchronized,
+        type: timed.type ?? unsynchronized.type,
+        timeStampFormat: timed.timeStampFormat,
+        syncText: timed.syncText,
+      };
+    }
+    const key = `${synchronized(merged) ? "S" : "U"}\u0000${merged.language.trim().toLowerCase()}\u0000${merged.description.trim().toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(merged);
+  });
   return result;
 }
 
-function extractAllUslt(nativeTags: NativeTag[]): USLTFrame[] {
-  const result: USLTFrame[] = [];
-  // find all USLT tags
-  for (const tag of nativeTags) {
-    if (tag.id === "USLT" && tag.value && typeof tag.value === "object") {
-      const value = tag.value as Record<string, unknown>;
-      result.push({
-        language:
-          typeof value.language === "string" && value.language.trim().length > 0
-            ? value.language
-            : DEFAULT_USLT_FRAME.language,
-        description:
-          typeof value.description === "string"
-            ? value.description
-            : DEFAULT_USLT_FRAME.description,
-        lyrics:
-          (typeof value.lyrics === "string" && value.lyrics.length > 0
-            ? value.lyrics
-            : typeof value.text === "string"
-              ? value.text
-              : "") || DEFAULT_USLT_FRAME.lyrics,
-      });
-    }
-  }
-  return result;
-}
-
-function extractTextValue(value: unknown, joiner = ", "): string | undefined {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
-
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : undefined;
-  }
-
-  if (typeof value === "number" || typeof value === "bigint") {
-    return String(value);
-  }
-
-  if (typeof value === "boolean") {
-    return value ? "true" : "false";
-  }
-
-  if (value instanceof Date) {
-    return value.toISOString();
-  }
-
-  if (Array.isArray(value)) {
-    const normalizedParts = value
-      .map((part) => extractTextValue(part, joiner))
-      .filter((part): part is string => Boolean(part && part.length > 0));
-    if (!normalizedParts.length) {
-      return undefined;
-    }
-    return normalizedParts.join(joiner);
-  }
-
-  if (typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    const candidateKeys = [
-      "text",
-      "value",
-      "content",
-      "lyrics",
-      "description",
-      "shortText",
-      "url",
-    ];
-    for (const key of candidateKeys) {
-      if (key in record) {
-        const candidate = extractTextValue(record[key], joiner);
-        if (candidate) {
-          return candidate;
-        }
-      }
-    }
-    return undefined;
-  }
-
-  return undefined;
-}
-
-function flattenNative(nativeDict: NativeTagDict | undefined): NativeTag[] {
-  if (!nativeDict) return [];
-  return Object.values(nativeDict).reduce<NativeTag[]>((acc, tagList) => {
-    if (!Array.isArray(tagList)) {
-      return acc;
-    }
-
-    for (const tag of tagList) {
-      if (!tag || typeof tag.id !== "string") {
-        continue;
-      }
-      const normalized = normalizeNativeId(tag.id);
-      if (!normalized.frameId) {
-        continue;
-      }
-      acc.push({
-        rawId: tag.id,
-        id: normalized.frameId,
-        descriptor: normalized.descriptor,
-        value: tag.value,
-      });
-    }
-
-    return acc;
-  }, []);
+function flattenNative(groups: INativeTags | undefined): NativeTag[] {
+  if (!groups) return [];
+  return Object.values(groups).flatMap((tagList) =>
+    (tagList ?? []).flatMap((tag) => {
+      if (!tag || typeof tag.id !== "string") return [];
+      const [rawId, ...rest] = tag.id.split(":");
+      return [
+        {
+          rawId: tag.id,
+          id: rawId.trim().toUpperCase(),
+          descriptor: rest.join(":").trim() || undefined,
+          value: tag.value,
+        },
+      ];
+    }),
+  );
 }
 
 function getNativeText(
-  nativeTags: NativeTag[],
-  frameId: string,
-  description?: string
+  tags: NativeTag[],
+  id: string,
+  descriptor?: string,
 ): string | undefined {
-  if (!frameId) return undefined;
-  const normalizedFrame = frameId.trim().toUpperCase();
-  if (!normalizedFrame) return undefined;
-  const normalizedDescription = description?.trim().toLowerCase();
+  const values = getNativeValues(tags, id, descriptor);
+  return values[0];
+}
 
-  const collected: string[] = [];
-
-  for (const tag of nativeTags) {
-    if (tag.id !== normalizedFrame) continue;
-    if (!descriptorMatches(tag, normalizedDescription)) {
+function getNativeValues(
+  tags: NativeTag[],
+  id: string,
+  descriptor?: string,
+): string[] {
+  const wanted = id.trim().toUpperCase();
+  const wantedDescriptor = descriptor?.trim().toLowerCase();
+  const values: string[] = [];
+  for (const tag of tags) {
+    if (tag.id !== wanted) continue;
+    if (
+      wantedDescriptor &&
+      tag.descriptor?.trim().toLowerCase() !== wantedDescriptor
+    ) {
       continue;
     }
-
-    const candidate = extractTextValue(tag.value);
-    if (!candidate) {
-      continue;
+    const found = collectStrings(tag.value);
+    for (const value of found) {
+      if (!values.includes(value)) values.push(value);
     }
-
-    if (!normalizedDescription) {
-      return candidate;
-    }
-    collected.push(candidate);
   }
-
-  if (!collected.length) {
-    return undefined;
-  }
-
-  return mergeDescriptorValues(collected, normalizedDescription);
+  return values;
 }
 
-function normalizeNativeId(rawId: string): {
-  frameId: string;
-  descriptor?: string;
-} {
-  if (!rawId) {
-    return { frameId: "", descriptor: undefined };
-  }
-  const trimmed = rawId.trim();
-  if (!trimmed) {
-    return { frameId: "", descriptor: undefined };
-  }
-  const [frame, ...rest] = trimmed.split(":");
-  const descriptor = rest.length > 0 ? rest.join(":").trim() : undefined;
-  return {
-    frameId: frame.trim().toUpperCase(),
-    descriptor: descriptor && descriptor.length > 0 ? descriptor : undefined,
-  };
+function getNativeNumber(tags: NativeTag[], id: string): string | undefined {
+  const value = tags.find((tag) => tag.id === id)?.value;
+  if (typeof value === "number") return String(value);
+  return firstString(value);
 }
 
-function descriptorMatches(
-  tag: NativeTag,
-  normalizedDescription?: string
-): boolean {
-  if (!normalizedDescription) {
-    return true;
-  }
-
-  if (
-    tag.descriptor &&
-    tag.descriptor.trim().toLowerCase() === normalizedDescription
-  ) {
-    return true;
-  }
-
-  if (tag.value && typeof tag.value === "object") {
-    const record = tag.value as Record<string, unknown>;
-    const descriptionValue =
-      typeof record.description === "string"
-        ? record.description.trim().toLowerCase()
-        : undefined;
-    if (descriptionValue && descriptionValue === normalizedDescription) {
-      return true;
-    }
-    const shortText =
-      typeof record.shortText === "string"
-        ? record.shortText.trim().toLowerCase()
-        : undefined;
-    if (shortText && shortText === normalizedDescription) {
-      return true;
-    }
-  }
-
-  return false;
+function getNativePopularimeter(native: NativeTag[]): { rating: number } | undefined {
+  const tag = native.find((entry) => entry.id === "POPM");
+  if (!tag || !tag.value || typeof tag.value !== "object") return undefined;
+  const value = tag.value as { rating?: number };
+  return typeof value.rating === "number" ? { rating: value.rating } : undefined;
 }
 
-function mergeDescriptorValues(
-  values: string[],
-  normalizedDescription?: string
-): string | undefined {
-  if (!values.length) {
-    return undefined;
-  }
-
-  if (!normalizedDescription) {
-    return values[0];
-  }
-
-  const isUrlDescriptor = ["website", "url", "link"].includes(
-    normalizedDescription
+function getNativeUrl(tags: NativeTag[]): string | undefined {
+  const wxxx = tags.find(
+    (tag) =>
+      tag.id === "WXXX" &&
+      tag.descriptor?.trim().toLowerCase() === "website",
   );
-  const joined = isUrlDescriptor ? values.join("") : values.join(", ");
-  const sanitized = joined.trim();
-  if (!sanitized) {
-    return undefined;
-  }
-  return isUrlDescriptor ? repairUrl(sanitized) : sanitized;
+  const found =
+    firstString(wxxx?.value) ??
+    getNativeText(tags, "WOAR") ??
+    getNativeText(tags, "WOAS") ??
+    getNativeText(tags, "WXXX") ??
+    getNativeText(tags, "TXXX", "Website");
+  return found;
 }
 
-function repairUrl(value: string): string {
-  if (/^(https?):(?!\/\/)/i.test(value)) {
-    return value.replace(/^(https?):/i, "$1://");
+function decodeIdentifier(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value instanceof Uint8Array) {
+    return new TextDecoder().decode(value);
   }
-  if (/^(ftp):(?!\/\/)/i.test(value)) {
-    return value.replace(/^(ftp):/i, "$1://");
-  }
-  return value;
+  return firstString(value) ?? "";
 }
 
-function getNativeUrl(nativeTags: NativeTag[]): string | undefined {
-  const wxxxWebsite = getNativeText(nativeTags, "WXXX", "Website");
-  if (wxxxWebsite) {
-    return wxxxWebsite;
-  }
-
-  const prioritizedFrames = ["WXXX", "WOAR", "WOAS", "WORS"];
-  for (const frame of prioritizedFrames) {
-    const value = getNativeText(nativeTags, frame);
-    if (value) {
-      return value;
-    }
-  }
-
-  const txxxWebsite = getNativeText(nativeTags, "TXXX", "Website");
-  if (txxxWebsite) {
-    return txxxWebsite;
-  }
-
-  return undefined;
-}
-
-function extractPicture(picture: IPicture | null | undefined): string | null {
-  if (!picture || !picture.data) {
-    return null;
-  }
-
-  const data =
-    picture.data instanceof Uint8Array
-      ? picture.data
-      : new Uint8Array(picture.data as ArrayBufferLike);
-  try {
-    const base64 = uint8ToBase64(data);
-    const mime = picture.format || "image/jpeg";
-    return `data:${mime};base64,${base64}`;
-  } catch (error) {
-    console.warn("Failed to convert embedded artwork to data URL", error);
-    return null;
-  }
-}
-
-function uint8ToBase64(bytes: Uint8Array): string {
-  if (typeof window === "undefined" && typeof Buffer !== "undefined") {
-    return Buffer.from(bytes).toString("base64");
-  }
-
-  let binary = "";
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  return typeof btoa === "function" ? btoa(binary) : "";
+function splitPair(value?: string): [string | undefined, string | undefined] {
+  if (!value) return [undefined, undefined];
+  const [first, second] = value.split("/");
+  return [first || undefined, second || undefined];
 }
